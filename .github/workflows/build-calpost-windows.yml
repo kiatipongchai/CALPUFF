@@ -1,0 +1,77 @@
+name: Build CALPOST 7.1.0 Windows x64 (MXDREC 25000)
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-2022
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Download checksum-verified public source and patch
+        shell: pwsh
+        run: python scripts/prepare_source.py
+      - name: Install GNU Fortran in GitHub Windows runner
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc-fortran
+            mingw-w64-ucrt-x86_64-binutils
+      - name: Compile calpost.exe for Windows x64
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          cd source
+          gfortran --version
+          gfortran -O0 -std=legacy -ffixed-line-length-132 \
+            -fallow-argument-mismatch -fno-range-check \
+            -fno-align-commons -fno-automatic \
+            -static -static-libgfortran -static-libgcc \
+            -o ../calpost.exe calpost.for > ../BUILD_GFORTRAN_WIN64.log 2>&1 || {
+              cat ../BUILD_GFORTRAN_WIN64.log
+              exit 1
+            }
+          test -s ../calpost.exe
+          objdump -f ../calpost.exe | tee ../EXE_FORMAT.txt
+          grep -Eiq 'pei-x86-64|pe-x86-64' ../EXE_FORMAT.txt
+          sha256sum ../calpost.exe > ../SHA256SUMS.txt
+      - name: Verify PE64 machine type
+        shell: pwsh
+        run: |
+          $b = [IO.File]::ReadAllBytes('calpost.exe')
+          if ($b.Length -lt 1024 -or $b[0] -ne 77 -or $b[1] -ne 90) { throw 'Not an MZ executable' }
+          $o = [BitConverter]::ToInt32($b,60)
+          if ($o -lt 64 -or ($o + 6) -gt $b.Length) { throw 'Invalid PE offset' }
+          if ([BitConverter]::ToUInt32($b,$o) -ne 0x00004550) { throw 'Not PE' }
+          if ([BitConverter]::ToUInt16($b,$o+4) -ne 0x8664) { throw 'Not Windows AMD64' }
+          Write-Host 'Verified Windows PE64 AMD64 executable'
+      - name: Publish Windows EXE and build evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: CALPOST-v7.1.0-Windows-x64-MXDREC25000
+          path: |
+            calpost.exe
+            BUILD_GFORTRAN_WIN64.log
+            EXE_FORMAT.txt
+            SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 30
+      - name: Save diagnostic on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: CALPOST-build-diagnostics
+          path: |
+            BUILD_GFORTRAN_WIN64.log
+            EXE_FORMAT.txt
+          if-no-files-found: ignore
